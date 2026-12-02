@@ -54,6 +54,7 @@ def test_create_get_list_and_read_only_tasks_contract() -> None:
     post_task_resp = client.post("/api/v1/tasks", json={"type": "deploy"})
     assert post_task_resp.status_code == 405
     assert post_task_resp.json()["error"]["code"] == "method_not_allowed"
+    assert "GET" in post_task_resp.headers["allow"]
 
     # Task list and get
     tasks_resp = client.get(f"/api/v1/tasks?tenant_id={body['id']}")

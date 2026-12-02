@@ -28,7 +28,7 @@ What each command does:
    - `ruff check src tests` (linting)
    - `ruff format --check src tests` (formatting check)
    - `bandit -r src -c pyproject.toml` (static security scan)
-   - `pytest -v` (57 deterministic unit tests + 5 live containerized concurrency, E2E lifecycle, and RabbitMQ chaos tests)
+   - `pytest -v` (58 deterministic unit tests + 5 live containerized concurrency, E2E lifecycle, and RabbitMQ chaos tests)
 
 > **API Docs & Broker UI**
 > - FastAPI Swagger UI: `http://localhost:8000/docs`
@@ -104,7 +104,7 @@ make down
 - `id`: Server-generated UUID
 - `slug`: 3–28 chars matching `^[a-z][-a-z0-9]{1,26}[a-z0-9]$`, globally unique forever (slugs of `destroyed` tenants remain reserved)
 - `name`: Non-empty trimmed string
-- `status`: `provisioning` → `active` | `failed` → `updating` → `destroying` → `destroyed`
+- `status`: One of `provisioning`, `active`, `updating`, `destroying`, `destroyed`, `failed` (see legal transitions below)
 - `version`: Positive integer (`>= 1`), incremented on every API mutation and every worker-applied terminal outcome
 - `created_at` / `updated_at`: UTC ISO-8601 with millisecond precision and `Z` suffix (`YYYY-MM-DDTHH:MM:SS.mmmZ`)
 
@@ -276,7 +276,7 @@ docker compose exec -T rabbitmq rabbitmqadmin -u controlplane -p controlplane_de
 
 1. **Transactional Outbox (`outbox_events` + post-commit wakeup) vs Publishing Inline in Request Handlers**
    - *Decision:* Persist `tenants`, `tasks`, and `outbox_events` in one PostgreSQL ACID transaction; `OutboxRelay` is woken post-commit via `asyncio.Event` and polls with `FOR UPDATE SKIP LOCKED` as a fallback if a process crashes right after commit.
-   - *Trade-off:* Adds one outbox table and local-process async wakeup, completely eliminating dual-write ghost events on DB rollback and lost events on broker hiccups.
+   - *Trade-off:* Adds one outbox table and local-process async wakeup, eliminating dual-write ghost events on DB rollback and lost events on broker hiccups. Delivery is **at-least-once** (if the relay crashes after broker confirmation but before stamping `published_at`, the task replays on restart); control-plane terminal-state guards prevent duplicate tenant mutations, and real provisioning workers should use the task ID (`message_id`) for external idempotency.
 
 2. **PostgreSQL Pessimistic Row Lock (`FOR UPDATE`) + Optimistic `version` Check Ordering**
    - *Decision:* `mutate_tenant_atomically` locks the `tenants` row with `FOR UPDATE` and validates `version != expected_version` *before* checking `status != active`.

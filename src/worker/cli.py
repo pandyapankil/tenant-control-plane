@@ -67,7 +67,11 @@ async def run_worker(config: WorkerConfig) -> None:
             logger.warning("Dropping malformed outbound task message: %s", exc)
             await message.nack(requeue=False)
         except Exception as exc:
-            logger.exception("Transient error running task simulator", exc_info=exc)
+            logger.exception(
+                "Transient error running task simulator; backing off before requeue",
+                exc_info=exc,
+            )
+            await asyncio.sleep(0.25)
             await message.nack(requeue=True)
 
     consumer_tag = await topology.outbound_queue.consume(_on_message, no_ack=False)

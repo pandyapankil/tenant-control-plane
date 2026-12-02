@@ -255,3 +255,68 @@ async def test_failed_dlq_handoff_nacks_with_requeue_and_never_acks() -> None:
 
     poison_res = await processor.process_raw_message(b"{malformed")
     assert poison_res.outcome == ConsumeOutcome.NACK_REQUEUE
+
+
+async def test_outbox_replays_when_db_stamp_fails_after_broker_publish_confirm() -> None:
+    clock = FakeClock()
+
+    class FailStampAfterPublishRepo(InMemoryControlPlaneRepository):
+        def __init__(self, clock: FakeClock) -> None:
+            super().__init__(clock)
+            self.fail_stamp_once = True
+
+        async def process_outbox_batch(self, *, limit: int, publish_fn) -> int:
+            pending = [e for e in self.outbox.values() if e.published_at is None]
+            pending.sort(key=lambda e: (e.created_at, str(e.id)))
+            batch = pending[:limit]
+            for event in batch:
+                res = publish_fn(event)
+                if hasattr(res, "__await__"):
+                    await res
+            if self.fail_stamp_once and batch:
+                self.fail_stamp_once = False
+                raise RetryableError("Relay crashed before stamping published_at")
+            return await super().process_outbox_batch(limit=limit, publish_fn=lambda _e: None)
+
+    repo = FailStampAfterPublishRepo(clock)
+    publisher = FakePublisher()
+    relay = OutboxRelay(repo=repo, publisher=publisher)
+    service = TenantService(repo=repo, clock=clock, outbox_signal=relay)
+
+    plan = await service.create_tenant(slug="replay-co", name="Replay Co")
+
+    # 1. Broker receives publish #1, then DB stamp fails -> outbox row remains pending
+    with pytest.raises(RetryableError):
+        await relay.flush_once()
+    assert len(publisher.published) == 1
+    assert repo.outbox[plan.outbox_event.id].published_at is None
+
+    # 2. Restart/retry replays the pending outbox row and stamps published_at
+    clock.advance(seconds=1)
+    assert await relay.flush_once() == 1
+    assert len(publisher.published) == 2
+    assert publisher.published[0].task_id == publisher.published[1].task_id
+    assert repo.outbox[plan.outbox_event.id].published_at is not None
+
+    # 3. Even if replay causes two terminal updates, tenant advances version only once
+    processor = ProgressProcessor(
+        repo=repo,
+        clock=clock,
+        retry_policy=ExponentialBackoffPolicy(max_attempts=2, sleeper=FakeAsyncSleeper()),
+        dlq_sink=RecordingDLQSink(),
+    )
+    first = await processor.process_raw_message(
+        json.dumps(
+            {"event_id": str(uuid4()), "task_id": str(plan.task.id), "status": "done"}
+        ).encode("utf-8")
+    )
+    second = await processor.process_raw_message(
+        json.dumps(
+            {"event_id": str(uuid4()), "task_id": str(plan.task.id), "status": "done"}
+        ).encode("utf-8")
+    )
+    assert first.outcome == ConsumeOutcome.ACK_APPLIED
+    assert second.outcome == ConsumeOutcome.ACK_IGNORED
+    tenant = await repo.get_tenant(plan.tenant.id)
+    assert tenant.status == TenantStatus.ACTIVE
+    assert tenant.version == 2
