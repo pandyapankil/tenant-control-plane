@@ -53,6 +53,7 @@ def test_create_get_list_and_read_only_tasks_contract() -> None:
     # Tasks are read-only over HTTP
     post_task_resp = client.post("/api/v1/tasks", json={"type": "deploy"})
     assert post_task_resp.status_code == 405
+    assert post_task_resp.json()["error"]["code"] == "method_not_allowed"
 
     # Task list and get
     tasks_resp = client.get(f"/api/v1/tasks?tenant_id={body['id']}")
@@ -138,6 +139,11 @@ def test_structured_error_envelopes_for_not_found_and_validation() -> None:
     bad_slug = client.post("/api/v1/tenants", json={"slug": "INVALID_SLUG", "name": "Bad"})
     assert bad_slug.status_code == 422
     assert bad_slug.json()["error"]["code"] == "validation_error"
+
+    long_name = "N" * 300
+    long_resp = client.post("/api/v1/tenants", json={"slug": "long-name-co", "name": long_name})
+    assert long_resp.status_code == 201
+    assert long_resp.json()["name"] == long_name
 
 
 async def test_delete_allowed_from_active_or_failed_and_blocked_when_destroyed() -> None:

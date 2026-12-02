@@ -47,7 +47,7 @@ async def run_worker(config: WorkerConfig) -> None:
         config.out_of_order_rate,
     )
     connection = await connect_robust_with_retry(config.rabbitmq_url)
-    channel = await connection.channel(publisher_confirms=True)
+    channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
     await channel.set_qos(prefetch_count=config.prefetch)
     topology = await declare_topology(channel)
 
@@ -63,7 +63,7 @@ async def run_worker(config: WorkerConfig) -> None:
         try:
             await simulator.handle_task_message(message.body)
             await message.ack()
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             logger.warning("Dropping malformed outbound task message: %s", exc)
             await message.nack(requeue=False)
         except Exception as exc:

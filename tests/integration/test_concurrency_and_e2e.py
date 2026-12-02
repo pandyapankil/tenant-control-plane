@@ -6,12 +6,17 @@ import asyncio
 import base64
 import json
 import os
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import aio_pika
 import httpx
 import psycopg
 import pytest
+
+from control_plane.adapters.rabbitmq.publisher import RabbitMQPublisher
+from control_plane.domain.errors import RetryableError
+from control_plane.domain.models import OutboxEvent
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
 DATABASE_URL = os.getenv(
@@ -77,6 +82,7 @@ async def test_full_tenant_lifecycle_end_to_end() -> None:
 
         read_only_resp = await client.post("/api/v1/tasks", json={"type": "deploy"})
         assert read_only_resp.status_code == 405
+        assert read_only_resp.json()["error"]["code"] == "method_not_allowed"
 
         tasks_after_deploy = (await client.get(f"/api/v1/tasks?tenant_id={tenant_id}")).json()
         assert tasks_after_deploy["total"] == 1
@@ -232,3 +238,21 @@ async def test_direct_broker_duplicate_out_of_order_and_poison_dlq_behavior() ->
             )
         ).fetchone()
         assert row is not None and row[0] is not None
+
+
+async def test_unroutable_outbound_publish_raises_retryable_error() -> None:
+    publisher = RabbitMQPublisher(RABBITMQ_URL)
+    await publisher.connect()
+    try:
+        unroutable_event = OutboxEvent(
+            id=uuid4(),
+            task_id=uuid4(),
+            event_type="task.unroutable",
+            routing_key="unroutable.no_queue",
+            payload={"id": str(uuid4()), "type": "deploy", "status": "accepted"},
+            created_at=datetime.now(tz=UTC),
+        )
+        with pytest.raises(RetryableError):
+            await publisher.publish_outbox_event(unroutable_event)
+    finally:
+        await publisher.close()

@@ -28,7 +28,7 @@ What each command does:
    - `ruff check src tests` (linting)
    - `ruff format --check src tests` (formatting check)
    - `bandit -r src -c pyproject.toml` (static security scan)
-   - `pytest -v` (48 deterministic unit tests + 4 live containerized concurrency, E2E lifecycle, and RabbitMQ chaos tests)
+   - `pytest -v` (57 deterministic unit tests + 5 live containerized concurrency, E2E lifecycle, and RabbitMQ chaos tests)
 
 > **API Docs & Broker UI**
 > - FastAPI Swagger UI: `http://localhost:8000/docs`
@@ -212,6 +212,7 @@ All errors (domain errors, Pydantic validation errors, and unexpected faults) re
 | `tenant_already_exists` | `409` | `POST /api/v1/tenants` with a duplicate slug (including `destroyed`) |
 | `tenant_version_conflict` | `409` | `PATCH` or versioned `DELETE` whose `version` does not match DB |
 | `tenant_update_not_allowed` | `409` | `PATCH` when not `active`, or `DELETE` when not `active`/`failed` |
+| `method_not_allowed` | `405` | Mutating method (`POST`/`PATCH`/`DELETE`) on read-only `/api/v1/tasks` |
 | `validation_error` | `422` | Invalid slug format, blank name, malformed UUID, or extra JSON fields |
 | `internal_error` | `500` | Unhandled server exception (stack trace logged server-side, never leaked) |
 
@@ -275,7 +276,7 @@ docker compose exec -T rabbitmq rabbitmqadmin -u controlplane -p controlplane_de
 
 1. **Transactional Outbox (`outbox_events` + post-commit wakeup) vs Publishing Inline in Request Handlers**
    - *Decision:* Persist `tenants`, `tasks`, and `outbox_events` in one PostgreSQL ACID transaction; `OutboxRelay` is woken post-commit via `asyncio.Event` and polls with `FOR UPDATE SKIP LOCKED` as a fallback if a process crashes right after commit.
-   - *Trade-off:* Adds one outbox table and sub-millisecond relay hop, completely eliminating dual-write ghost events on DB rollback and lost events on broker hiccups.
+   - *Trade-off:* Adds one outbox table and local-process async wakeup, completely eliminating dual-write ghost events on DB rollback and lost events on broker hiccups.
 
 2. **PostgreSQL Pessimistic Row Lock (`FOR UPDATE`) + Optimistic `version` Check Ordering**
    - *Decision:* `mutate_tenant_atomically` locks the `tenants` row with `FOR UPDATE` and validates `version != expected_version` *before* checking `status != active`.

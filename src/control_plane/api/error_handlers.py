@@ -7,6 +7,7 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from control_plane.domain.errors import DomainError, ErrorCode
 
@@ -50,6 +51,15 @@ def register_error_handlers(app: FastAPI) -> None:
                 "Request validation failed.",
                 {"errors": errors},
             ),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = "method_not_allowed" if exc.status_code == 405 else f"http_{exc.status_code}"
+        message = str(exc.detail) if exc.detail else "HTTP request failed."
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=_envelope(code, message),
         )
 
     @app.exception_handler(Exception)

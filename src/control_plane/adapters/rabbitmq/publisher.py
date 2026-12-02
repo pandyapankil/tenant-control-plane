@@ -37,7 +37,9 @@ class RabbitMQPublisher:
 
     async def connect(self) -> None:
         self._connection = await connect_robust_with_retry(self._url)
-        self._channel = await self._connection.channel(publisher_confirms=True)
+        self._channel = await self._connection.channel(
+            publisher_confirms=True, on_return_raises=True
+        )
         self._topology = await declare_topology(self._channel)
 
     async def close(self) -> None:
@@ -90,4 +92,5 @@ class RabbitMQPublisher:
         await self._topology.dlx_exchange.publish(
             message,
             routing_key=PROGRESS_DLQ_ROUTING_KEY,
+            mandatory=True,
         )

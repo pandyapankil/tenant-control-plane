@@ -14,14 +14,14 @@ from control_plane.domain.models import Task, TaskStatus, TaskType, Tenant, Tena
 class TenantCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    slug: str = Field(..., min_length=1, max_length=64)
-    name: str = Field(..., min_length=1, max_length=255)
+    slug: str = Field(..., min_length=3, max_length=28)
+    name: str = Field(..., min_length=1)
 
 
 class TenantUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(..., min_length=1, max_length=255)
+    name: str = Field(..., min_length=1)
     version: int = Field(..., ge=1)
 
 

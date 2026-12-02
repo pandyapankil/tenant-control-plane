@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 
+from control_plane.adapters.rabbitmq.consumer import RabbitMQProgressConsumer
 from control_plane.domain.clock import FakeClock
 from control_plane.domain.errors import RetryableError
 from control_plane.domain.models import OutboxEvent, TaskStatus, TenantStatus
@@ -196,3 +197,61 @@ async def test_transient_db_errors_retry_with_exponential_backoff_then_dlq() -> 
     # Attempt delays: 1->100ms, 2->200ms, 3->min(300,400)=300ms
     assert sleeper.delays_ms == [100, 200, 300]
     assert len(dlq.entries) == 1
+
+
+async def test_failed_dlq_handoff_nacks_with_requeue_and_never_acks() -> None:
+    clock = FakeClock()
+    sleeper = FakeAsyncSleeper()
+    db_attempts = 0
+    dlq_attempts = 0
+
+    class FailingRepo(InMemoryControlPlaneRepository):
+        async def apply_progress_atomically(self, *, event, applier):
+            nonlocal db_attempts
+            db_attempts += 1
+            raise RetryableError("DB connection dropped")
+
+    class FailingDLQSink:
+        async def send_to_dlq(self, *, raw_body: bytes, reason: str, failed_at: str) -> None:
+            nonlocal dlq_attempts
+            dlq_attempts += 1
+            raise RuntimeError("RabbitMQ DLQ publish failed")
+
+    class RecordingIncomingMessage:
+        def __init__(self, body: bytes) -> None:
+            self.body = body
+            self.acked = False
+            self.nacked_requeue: bool | None = None
+
+        async def ack(self) -> None:
+            self.acked = True
+
+        async def nack(self, *, requeue: bool = False) -> None:
+            self.nacked_requeue = requeue
+
+    processor = ProgressProcessor(
+        repo=FailingRepo(clock),
+        clock=clock,
+        retry_policy=ExponentialBackoffPolicy(max_attempts=2, base_delay_ms=10, sleeper=sleeper),
+        dlq_sink=FailingDLQSink(),
+    )
+    consumer = RabbitMQProgressConsumer(
+        rabbitmq_url="amqp://unused/",
+        processor=processor,
+        requeue_delay_ms=0,
+    )
+
+    payload = json.dumps(
+        {"event_id": str(uuid4()), "task_id": str(uuid4()), "status": "done"}
+    ).encode("utf-8")
+    msg = RecordingIncomingMessage(payload)
+
+    await consumer._on_message(msg)  # type: ignore[arg-type]
+
+    assert db_attempts == 2
+    assert dlq_attempts == 1
+    assert msg.acked is False
+    assert msg.nacked_requeue is True
+
+    poison_res = await processor.process_raw_message(b"{malformed")
+    assert poison_res.outcome == ConsumeOutcome.NACK_REQUEUE

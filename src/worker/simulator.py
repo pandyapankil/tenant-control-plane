@@ -10,7 +10,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from control_plane.domain.clock import Clock, format_iso_utc_ms
-from control_plane.domain.models import TaskStatus
+from control_plane.domain.models import TaskStatus, TaskType
 from control_plane.services.retry import AsyncSleeper, SystemAsyncSleeper
 from worker.config import WorkerConfig
 
@@ -41,9 +41,21 @@ class TaskSimulator:
         self._rng = random.Random(config.seed)  # nosec B311 - simulation jitter only
 
     async def handle_task_message(self, raw_body: bytes) -> None:
-        task = json.loads(raw_body.decode("utf-8"))
-        task_id = str(UUID(str(task["id"])))
-        task_type = str(task["type"])
+        try:
+            task = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Malformed task payload: {exc}") from exc
+
+        if not isinstance(task, dict):
+            raise ValueError("Task payload must be a JSON object")
+
+        raw_id = task.get("id")
+        raw_type = task.get("type")
+        if not isinstance(raw_id, str) or not isinstance(raw_type, str):
+            raise ValueError("Task payload requires string 'id' and 'type'")
+
+        task_id = str(UUID(raw_id))
+        task_type = str(TaskType(raw_type))
 
         work_delay_ms = self._rng.randint(self._config.min_delay_ms, self._config.max_delay_ms)
         failed = self._rng.random() < self._config.fail_rate

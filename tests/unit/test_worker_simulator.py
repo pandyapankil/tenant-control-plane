@@ -102,3 +102,30 @@ async def test_simulator_duplicates_and_out_of_order_preserve_event_ids() -> Non
     # Duplicates reuse the exact same idempotency event_id
     assert emitter.messages[0][1]["event_id"] == emitter.messages[1][1]["event_id"]
     assert emitter.messages[2][1]["event_id"] == emitter.messages[3][1]["event_id"]
+
+
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        b"[1, 2, 3]",
+        b"null",
+        b'"just-a-string"',
+        b"\xff\xfe",
+        b"{bad-json",
+        b'{"id": 123, "type": "deploy"}',
+        b'{"id": "not-a-uuid", "type": "deploy"}',
+        json.dumps({"id": str(uuid4()), "type": "invalid_type"}).encode("utf-8"),
+    ],
+)
+async def test_simulator_rejects_malformed_or_non_dict_payloads_with_value_error(
+    raw_body: bytes,
+) -> None:
+    cfg = WorkerConfig(rabbitmq_url="amqp://localhost/")
+    sim = TaskSimulator(
+        config=cfg,
+        emitter=RecordingEmitter(),
+        clock=FakeClock(),
+        sleeper=FakeAsyncSleeper(),
+    )
+    with pytest.raises(ValueError):
+        await sim.handle_task_message(raw_body)
