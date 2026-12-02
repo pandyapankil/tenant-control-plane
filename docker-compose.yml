@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-controlplane}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-controlplane_dev_only}
+      POSTGRES_DB: ${POSTGRES_DB:-controlplane}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-controlplane} -d ${POSTGRES_DB:-controlplane}"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-controlplane}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-controlplane_dev_only}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  control-plane:
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://controlplane:controlplane_dev_only@postgres:5432/controlplane}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://controlplane:controlplane_dev_only@rabbitmq:5672/}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-250}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-50}
+      CONSUMER_MAX_RETRIES: ${CONSUMER_MAX_RETRIES:-3}
+      CONSUMER_RETRY_BASE_DELAY_MS: ${CONSUMER_RETRY_BASE_DELAY_MS:-200}
+    command: ["uvicorn", "control_plane.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://controlplane:controlplane_dev_only@rabbitmq:5672/}
+      WORKER_FAIL_RATE: ${WORKER_FAIL_RATE:-0.0}
+      WORKER_MIN_DELAY_MS: ${WORKER_MIN_DELAY_MS:-300}
+      WORKER_MAX_DELAY_MS: ${WORKER_MAX_DELAY_MS:-800}
+      WORKER_DUPLICATE_RATE: ${WORKER_DUPLICATE_RATE:-0.0}
+      WORKER_OUT_OF_ORDER_RATE: ${WORKER_OUT_OF_ORDER_RATE:-0.0}
+    command: ["python", "-m", "worker.cli"]
+
+  test-runner:
+    profiles: ["test"]
+    build:
+      context: .
+      target: dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      control-plane:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://controlplane:controlplane_dev_only@postgres:5432/controlplane}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://controlplane:controlplane_dev_only@rabbitmq:5672/}
+      API_BASE_URL: http://control-plane:8000
+    command: >
+      sh -c "ruff check src tests &&
+             ruff format --check src tests &&
+             bandit -r src -c pyproject.toml &&
+             pytest -v"
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
