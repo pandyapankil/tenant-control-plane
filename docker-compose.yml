@@ -26,7 +26,7 @@ services:
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 5s
       timeout: 5s
       retries: 15
@@ -84,10 +84,13 @@ services:
         condition: service_healthy
       control-plane:
         condition: service_healthy
+      worker:
+        condition: service_started
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://controlplane:controlplane_dev_only@postgres:5432/controlplane}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://controlplane:controlplane_dev_only@rabbitmq:5672/}
       API_BASE_URL: http://control-plane:8000
+      RUN_INTEGRATION: "1"
     command: >
       sh -c "ruff check src tests &&
              ruff format --check src tests &&
