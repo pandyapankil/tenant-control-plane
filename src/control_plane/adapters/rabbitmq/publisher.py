@@ -11,6 +11,7 @@ from aio_pika.exceptions import AMQPError
 from control_plane.adapters.rabbitmq.topology import (
     PROGRESS_DLQ_ROUTING_KEY,
     TopologyHandles,
+    connect_robust_with_retry,
     declare_topology,
 )
 from control_plane.domain.errors import RetryableError
@@ -35,7 +36,7 @@ class RabbitMQPublisher:
         )
 
     async def connect(self) -> None:
-        self._connection = await aio_pika.connect_robust(self._url)
+        self._connection = await connect_robust_with_retry(self._url)
         self._channel = await self._connection.channel(publisher_confirms=True)
         self._topology = await declare_topology(self._channel)
 

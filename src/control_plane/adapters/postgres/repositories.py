@@ -105,15 +105,14 @@ class PostgresControlPlaneRepository:
         return plan
 
     async def get_tenant(self, tenant_id: UUID) -> Tenant:
-        async with self._pool.connection() as conn:
-            cur = await conn.execute(
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
                 """
                 SELECT id, slug, name, status, version, created_at, updated_at
                 FROM tenants
                 WHERE id = %s
                 """,
                 (tenant_id,),
-                row_factory=dict_row,
             )
             row = await cur.fetchone()
         if row is None:
@@ -132,21 +131,19 @@ class PostgresControlPlaneRepository:
             "limit": limit,
             "offset": offset,
         }
-        async with self._pool.connection() as conn:
-            total_row = await (
-                await conn.execute(
-                    """
-                    SELECT COUNT(*) AS cnt
-                    FROM tenants
-                    WHERE (%(status)s::text IS NULL OR status = %(status)s)
-                    """,
-                    params,
-                    row_factory=dict_row,
-                )
-            ).fetchone()
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM tenants
+                WHERE (%(status)s::text IS NULL OR status = %(status)s)
+                """,
+                params,
+            )
+            total_row = await cur.fetchone()
             total = int(total_row["cnt"]) if total_row else 0
 
-            cur = await conn.execute(
+            await cur.execute(
                 """
                 SELECT id, slug, name, status, version, created_at, updated_at
                 FROM tenants
@@ -155,7 +152,6 @@ class PostgresControlPlaneRepository:
                 LIMIT %(limit)s OFFSET %(offset)s
                 """,
                 params,
-                row_factory=dict_row,
             )
             rows = await cur.fetchall()
         return [_row_to_tenant(r) for r in rows], total
@@ -167,8 +163,12 @@ class PostgresControlPlaneRepository:
         planner: Callable[[Tenant], TenantMutationPlan],
     ) -> TenantMutationPlan:
         """Lock tenant row, apply domain transition planner, and persist tenant+task+outbox."""
-        async with self._pool.connection() as conn, conn.transaction():
-            cur = await conn.execute(
+        async with (
+            self._pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute(
                 """
                 SELECT id, slug, name, status, version, created_at, updated_at
                 FROM tenants
@@ -176,7 +176,6 @@ class PostgresControlPlaneRepository:
                 FOR UPDATE
                 """,
                 (tenant_id,),
-                row_factory=dict_row,
             )
             row = await cur.fetchone()
             if row is None:
@@ -207,15 +206,14 @@ class PostgresControlPlaneRepository:
             return plan
 
     async def get_task(self, task_id: UUID) -> Task:
-        async with self._pool.connection() as conn:
-            cur = await conn.execute(
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
                 """
                 SELECT id, type, tenant_id, status, created_at, updated_at
                 FROM tasks
                 WHERE id = %s
                 """,
                 (task_id,),
-                row_factory=dict_row,
             )
             row = await cur.fetchone()
         if row is None:
@@ -238,23 +236,21 @@ class PostgresControlPlaneRepository:
             "limit": limit,
             "offset": offset,
         }
-        async with self._pool.connection() as conn:
-            total_row = await (
-                await conn.execute(
-                    """
-                    SELECT COUNT(*) AS cnt
-                    FROM tasks
-                    WHERE (%(tenant_id)s::uuid IS NULL OR tenant_id = %(tenant_id)s)
-                      AND (%(status)s::text IS NULL OR status = %(status)s)
-                      AND (%(task_type)s::text IS NULL OR type = %(task_type)s)
-                    """,
-                    params,
-                    row_factory=dict_row,
-                )
-            ).fetchone()
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM tasks
+                WHERE (%(tenant_id)s::uuid IS NULL OR tenant_id = %(tenant_id)s)
+                  AND (%(status)s::text IS NULL OR status = %(status)s)
+                  AND (%(task_type)s::text IS NULL OR type = %(task_type)s)
+                """,
+                params,
+            )
+            total_row = await cur.fetchone()
             total = int(total_row["cnt"]) if total_row else 0
 
-            cur = await conn.execute(
+            await cur.execute(
                 """
                 SELECT id, type, tenant_id, status, created_at, updated_at
                 FROM tasks
@@ -265,7 +261,6 @@ class PostgresControlPlaneRepository:
                 LIMIT %(limit)s OFFSET %(offset)s
                 """,
                 params,
-                row_factory=dict_row,
             )
             rows = await cur.fetchall()
         return [_row_to_task(r) for r in rows], total
@@ -279,8 +274,12 @@ class PostgresControlPlaneRepository:
         """Lock pending outbox rows, publish them after durable commit, then mark published."""
         published_count = 0
         try:
-            async with self._pool.connection() as conn, conn.transaction():
-                cur = await conn.execute(
+            async with (
+                self._pool.connection() as conn,
+                conn.transaction(),
+                conn.cursor(row_factory=dict_row) as cur,
+            ):
+                await cur.execute(
                     """
                     SELECT id, task_id, event_type, routing_key, payload, created_at, published_at
                     FROM outbox_events
@@ -290,7 +289,6 @@ class PostgresControlPlaneRepository:
                     FOR UPDATE SKIP LOCKED
                     """,
                     (limit,),
-                    row_factory=dict_row,
                 )
                 rows = await cur.fetchall()
                 if not rows:
@@ -320,13 +318,16 @@ class PostgresControlPlaneRepository:
         """Record idempotency key and apply task/tenant progress atomically."""
         now = self._clock.now()
         try:
-            async with self._pool.connection() as conn, conn.transaction():
-                seen_row = await (
-                    await conn.execute(
-                        "SELECT event_id FROM processed_events WHERE event_id = %s",
-                        (event.event_id,),
-                    )
-                ).fetchone()
+            async with (
+                self._pool.connection() as conn,
+                conn.transaction(),
+                conn.cursor(row_factory=dict_row) as cur,
+            ):
+                await cur.execute(
+                    "SELECT event_id FROM processed_events WHERE event_id = %s",
+                    (event.event_id,),
+                )
+                seen_row = await cur.fetchone()
                 if seen_row is not None:
                     return ProgressApplicationResult(
                         kind=ProgressDecisionKind.IGNORED_DUPLICATE_STATE,
@@ -335,51 +336,56 @@ class PostgresControlPlaneRepository:
                         reason=f"duplicate event_id {event.event_id}",
                     )
 
-                task_row = await (
-                    await conn.execute(
-                        """
-                        SELECT id, type, tenant_id, status, created_at, updated_at
-                        FROM tasks
-                        WHERE id = %s
-                        FOR UPDATE
-                        """,
-                        (event.task_id,),
-                        row_factory=dict_row,
+                await cur.execute(
+                    "SELECT tenant_id FROM tasks WHERE id = %s",
+                    (event.task_id,),
+                )
+                task_ref = await cur.fetchone()
+                if task_ref is None:
+                    raise PoisonMessageError(f"Unknown task_id {event.task_id}")
+
+                # Acquire row locks in consistent order (tenants -> tasks) to prevent deadlocks.
+                await cur.execute(
+                    """
+                    SELECT id, slug, name, status, version, created_at, updated_at
+                    FROM tenants
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (task_ref["tenant_id"],),
+                )
+                tenant_row = await cur.fetchone()
+                if tenant_row is None:
+                    raise PoisonMessageError(
+                        f"Missing tenant {task_ref['tenant_id']} for task {event.task_id}"
                     )
-                ).fetchone()
+
+                await cur.execute(
+                    """
+                    SELECT id, type, tenant_id, status, created_at, updated_at
+                    FROM tasks
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (event.task_id,),
+                )
+                task_row = await cur.fetchone()
                 if task_row is None:
                     raise PoisonMessageError(f"Unknown task_id {event.task_id}")
 
                 task = _row_to_task(task_row)
-
-                tenant_row = await (
-                    await conn.execute(
-                        """
-                        SELECT id, slug, name, status, version, created_at, updated_at
-                        FROM tenants
-                        WHERE id = %s
-                        FOR UPDATE
-                        """,
-                        (task.tenant_id,),
-                        row_factory=dict_row,
-                    )
-                ).fetchone()
-                if tenant_row is None:
-                    raise PoisonMessageError(f"Missing tenant {task.tenant_id} for task {task.id}")
-
                 tenant = _row_to_tenant(tenant_row)
 
-                inserted = await (
-                    await conn.execute(
-                        """
-                        INSERT INTO processed_events (event_id, task_id, status, processed_at)
-                        VALUES (%s, %s, %s, %s)
-                        ON CONFLICT (event_id) DO NOTHING
-                        RETURNING event_id
-                        """,
-                        (event.event_id, event.task_id, str(event.status), now),
-                    )
-                ).fetchone()
+                await cur.execute(
+                    """
+                    INSERT INTO processed_events (event_id, task_id, status, processed_at)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (event_id) DO NOTHING
+                    RETURNING event_id
+                    """,
+                    (event.event_id, event.task_id, str(event.status), now),
+                )
+                inserted = await cur.fetchone()
                 if inserted is None:
                     return ProgressApplicationResult(
                         kind=ProgressDecisionKind.IGNORED_DUPLICATE_STATE,

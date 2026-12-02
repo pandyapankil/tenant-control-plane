@@ -1,11 +1,16 @@
-"""Shared RabbitMQ exchange, queue, and dead-letter topology declarations."""
+"""Shared RabbitMQ exchange, queue, dead-letter topology, and resilient connection."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 
 import aio_pika
-from aio_pika.abc import AbstractChannel
+from aio_pika.abc import AbstractChannel, AbstractRobustConnection
+from aio_pika.exceptions import AMQPError
+
+logger = logging.getLogger(__name__)
 
 MAIN_EXCHANGE = "control_plane.events"
 DLX_EXCHANGE = "control_plane.dlx"
@@ -27,6 +32,33 @@ class TopologyHandles:
     outbound_queue: aio_pika.abc.AbstractQueue
     progress_queue: aio_pika.abc.AbstractQueue
     progress_dlq: aio_pika.abc.AbstractQueue
+
+
+async def connect_robust_with_retry(
+    rabbitmq_url: str,
+    *,
+    max_attempts: int = 15,
+    delay_seconds: float = 1.0,
+) -> AbstractRobustConnection:
+    """Connect to RabbitMQ with bounded startup retries to absorb listener warm-up."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await aio_pika.connect_robust(rabbitmq_url)
+        except (AMQPError, OSError, TimeoutError) as exc:
+            last_exc = exc
+            if attempt >= max_attempts:
+                break
+            logger.warning(
+                "RabbitMQ connection attempt %s/%s failed (%s); retrying in %.1fs",
+                attempt,
+                max_attempts,
+                exc,
+                delay_seconds,
+            )
+            await asyncio.sleep(delay_seconds)
+    assert last_exc is not None
+    raise last_exc
 
 
 async def declare_topology(channel: AbstractChannel) -> TopologyHandles:

@@ -8,7 +8,11 @@ import signal
 
 import aio_pika
 
-from control_plane.adapters.rabbitmq.topology import TopologyHandles, declare_topology
+from control_plane.adapters.rabbitmq.topology import (
+    TopologyHandles,
+    connect_robust_with_retry,
+    declare_topology,
+)
 from control_plane.domain.clock import SystemClock
 from worker.config import WorkerConfig, parse_worker_config
 from worker.simulator import TaskSimulator
@@ -42,7 +46,7 @@ async def run_worker(config: WorkerConfig) -> None:
         config.duplicate_rate,
         config.out_of_order_rate,
     )
-    connection = await aio_pika.connect_robust(config.rabbitmq_url)
+    connection = await connect_robust_with_retry(config.rabbitmq_url)
     channel = await connection.channel(publisher_confirms=True)
     await channel.set_qos(prefetch_count=config.prefetch)
     topology = await declare_topology(channel)

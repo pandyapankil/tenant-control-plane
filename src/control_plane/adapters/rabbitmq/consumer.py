@@ -7,7 +7,7 @@ import logging
 
 import aio_pika
 
-from control_plane.adapters.rabbitmq.topology import declare_topology
+from control_plane.adapters.rabbitmq.topology import connect_robust_with_retry, declare_topology
 from control_plane.services.progress_processor import ProgressProcessor
 
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ class RabbitMQProgressConsumer:
         self._stop = asyncio.Event()
 
     async def start(self) -> None:
-        self._connection = await aio_pika.connect_robust(self._url)
+        self._connection = await connect_robust_with_retry(self._url)
         self._channel = await self._connection.channel()
         await self._channel.set_qos(prefetch_count=self._prefetch)
         topology = await declare_topology(self._channel)
